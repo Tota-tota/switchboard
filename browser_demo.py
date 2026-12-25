@@ -1,11 +1,13 @@
+import base64
+import json
 import os
 import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
-from urllib.error import URLError
-from urllib.request import urlopen
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -35,6 +37,30 @@ def slider(page, value):
     page.locator('#rollout').fill(str(value))
     page.get_by_role('button', name='Publish rollout').click()
     expect(page.locator('#published')).to_have_text(f'{value}% published')
+
+
+def verify_operator_mode(env):
+    password = 'ci-only-demo-password'
+    server = start('app', 8100, {**env, 'SWITCHBOARD_OPERATOR_PASSWORD': password, 'SWITCHBOARD_REQUIRE_AUTH': '1'})
+    flag_url = 'http://127.0.0.1:8100/api/production/flag'
+    try:
+        wait_for(8100)
+        with urlopen(flag_url, timeout=3) as response:
+            snapshot = json.load(response)
+        data = json.dumps({'rollout': 0, 'expected_revision': snapshot['revision']}).encode()
+        headers = {'Content-Type': 'application/json'}
+        try:
+            with urlopen(Request(flag_url, data=data, headers=headers, method='PUT'), timeout=3):
+                raise AssertionError('Unauthenticated publish succeeded')
+        except HTTPError as error:
+            with error:
+                assert error.code == 401
+        token = base64.b64encode(f'operator:{password}'.encode()).decode()
+        headers['Authorization'] = f'Basic {token}'
+        with urlopen(Request(flag_url, data=data, headers=headers, method='PUT'), timeout=3) as response:
+            assert json.load(response)['rollout'] == 0
+    finally:
+        stop(server)
 
 
 def main():
@@ -101,6 +127,7 @@ def main():
                 video.save_as(artifacts / name)
                 Path(video.path()).unlink()
             browser.close()
+            verify_operator_mode(env)
         finally:
             stop(api)
             stop(shop)
