@@ -1,6 +1,7 @@
 """Evaluate flags from a short-lived cache, with a bounded outage fallback."""
 import json
 from dataclasses import dataclass
+from http.client import HTTPException
 from threading import Lock
 from time import monotonic
 from urllib.error import URLError
@@ -46,7 +47,7 @@ class Client:
                 if (flag.environment != environment or flag.key != KEY or type(flag.rollout) is not int
                         or not 0 <= flag.rollout <= 100 or type(flag.revision) is not int or flag.revision < 1):
                     raise ValueError('Invalid flag snapshot')
-            except (OSError, URLError, ValueError, KeyError, TypeError):
+            except (OSError, URLError, HTTPException, ValueError, KeyError, TypeError):
                 if cached is not None and self.clock() - cached[1] <= self.stale_for:
                     return Decision(cached[0].enabled(subject), 'stale-cache', cached[0].revision)
                 return Decision(False, 'default', None)
