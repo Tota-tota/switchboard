@@ -94,7 +94,8 @@ def main():
     artifacts.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory() as directory, sync_playwright() as playwright:
         env = {**os.environ, 'SWITCHBOARD_DB': str(Path(directory) / 'demo.sqlite3'), 'SWITCHBOARD_LOCAL_DEMO': '1',
-               'SWITCHBOARD_REQUIRE_AUTH': '0', 'SWITCHBOARD_OPERATOR_PASSWORD': ''}
+               'SWITCHBOARD_REQUIRE_AUTH': '0', 'SWITCHBOARD_OPERATOR_PASSWORD': '',
+               'SWITCHBOARD_ALLOWED_HOSTS': '127.0.0.1'}
         api = start('app', 8100, env)
         shop = start('shop', 8101, env)
         try:

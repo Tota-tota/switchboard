@@ -2,7 +2,7 @@
 
 Switchboard позволяет менять поведение приложения после деплоя. Он постепенно включает новую версию поиска в демо-магазине, показывает назначение конкретного покупателя и восстанавливает прежнюю настройку по журналу ревизий. Когда сервис флагов недоступен, магазин продолжает принимать решения по последней прочитанной конфигурации.
 
-[Видео и скриншоты демо](https://github.com/Tota-tota/switchboard/releases/latest) · [Тесты GitHub Actions](https://github.com/Tota-tota/switchboard/actions/workflows/check.yml) · [План развития](ROADMAP.md) · [MIT](LICENSE)
+[Видео и скриншоты демо](https://github.com/Tota-tota/switchboard/releases/latest) · [Тесты GitHub Actions](https://github.com/Tota-tota/switchboard/actions/workflows/check.yml) · [План развития](ROADMAP.md) · [Аудит](AUDIT.md) · [MIT](LICENSE)
 
 ## Демо для собеседования
 
@@ -17,7 +17,32 @@ docker compose up --build -d
 
 Для короткой демонстрации тестовой группы выбери `staging`, оставь `0%` и добавь `customer-42` в **Test customer IDs**. Только этот покупатель получит новый поиск в staging. В production останется прежняя настройка.
 
-Панель и магазин привязаны к loopback. Чтобы включить пароль оператора, задай `SWITCHBOARD_OPERATOR_PASSWORD` и `SWITCHBOARD_REQUIRE_AUTH=1` перед запуском Compose. Логин — `operator`. Пароль защищает панель, историю и публикации. SDK по-прежнему читает снимок, поэтому поле тестовой группы рассчитано на демонстрационные ID. Для публикации живого сервиса потребуются HTTPS, разграничение доступа и защищённая выдача снимков.
+Панель и магазин в Compose привязаны к loopback. Локальное демо использует встроенный ключ только для `bookstore`. Для режима с паролем задай `SWITCHBOARD_OPERATOR_PASSWORD` и `SWITCHBOARD_REQUIRE_AUTH=1` перед запуском Compose. Логин — `operator`. В этом режиме встроенный ключ отключается. Выпусти ключ `bookstore`, передай его магазину через `SWITCHBOARD_SHOP_SDK_KEY` и пересоздай `shop` командой `docker compose up -d shop`.
+
+## Проекты, флаги и SDK-ключи
+
+Через [операторский Swagger](http://127.0.0.1:8100/docs) создай проект `catalog`, добавь два флага `search-v2` и `new-checkout`, затем выбери их в панели. Флаг с именем `search-v2` уже есть у `bookstore`. Публикация или откат в `catalog` не меняет ревизии `bookstore`.
+
+| Операция | Маршрут |
+|---|---|
+| Создать проект (`{"name":"catalog"}`) | `POST /api/projects` |
+| Создать флаг (`{"name":"new-checkout"}`) | `POST /api/projects/catalog/flags` |
+| Выпустить ключ (`{"label":"Catalog service"}`) | `POST /api/projects/catalog/sdk-keys` |
+| Посмотреть метаданные ключей | `GET /api/projects/catalog/sdk-keys` |
+| Отозвать ключ (тело `{}`) | `POST /api/projects/catalog/sdk-keys/{id}/revoke` |
+| Прочитать снимок с `Authorization: Bearer <token>` | `GET /sdk/projects/catalog/environments/production/flags/new-checkout` |
+
+Сохрани `token` из ответа создания: повторно API его не показывает. Для ротации выпусти второй ключ, переключи приложение на него и отзови первый. Ключ `catalog` получит `401` при запросе `bookstore` и не даёт доступа к операторскому API в защищённом режиме.
+
+```python
+import os
+from sdk import Client
+
+client = Client('http://127.0.0.1:8100', project='catalog', sdk_key=os.environ['CATALOG_SDK_KEY'])
+decision = client.evaluate('production', 'customer-42', key='new-checkout')
+```
+
+Оператор — единый администратор всех проектов. Изоляция относится к данным проекта и SDK-доступу. Ключ читает все флаги и оба окружения своего проекта. При сетевом сбое SDK может сохранить предыдущее решение до 60 секунд. Когда сервер отвечает `401` или `403`, SDK сбрасывает сохранённые снимки этого клиента и возвращает безопасное значение. Уже выданный снимок нельзя отозвать у клиента, который потерял связь с сервером.
 
 ## Как устроено
 
@@ -53,4 +78,4 @@ python -m playwright install chromium
 python browser_demo.py
 ```
 
-Браузерный тест сам поднимает оба сервиса на портах `8100` и `8101`, использует временную базу и записывает материалы в `demo-artifacts/`. Перед запуском освободите эти порты. Для ручного запуска без Docker выполните в разных терминалах `python -m uvicorn app:app --port 8100` и `python -m uvicorn shop:app --port 8101`.
+Браузерный тест сам поднимает оба сервиса на портах `8100` и `8101`, использует временную базу и записывает материалы в `demo-artifacts/`. Перед запуском освободи эти порты. Для ручного запуска без Docker задай `SWITCHBOARD_LOCAL_DEMO=1` в терминале API и выполни `python -m uvicorn app:app --port 8100`. В другом терминале запусти `python -m uvicorn shop:app --port 8101`.

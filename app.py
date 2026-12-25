@@ -9,6 +9,7 @@ from fastapi import Depends, FastAPI, HTTPException, Path as APIPath, Query, Req
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field, StringConstraints
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from flags import DuplicateName, Environment, InvalidSDKKey, Repository, RevisionConflict, bucket
 
@@ -172,3 +173,9 @@ def rollback(project: Slug, environment: Environment, key: Slug, change: Rollbac
         raise HTTPException(409, 'Flag changed. Refresh and try again.') from error
     except LookupError as error:
         raise HTTPException(404, str(error)) from error
+
+
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=[
+    host.strip() for host in os.getenv('SWITCHBOARD_ALLOWED_HOSTS', 'localhost,127.0.0.1,control').split(',')
+    if host.strip()
+])
