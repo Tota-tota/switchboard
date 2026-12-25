@@ -18,9 +18,10 @@ class Decision:
 
 
 class Client:
-    def __init__(self, base_url, *, ttl=2, stale_for=60, timeout=0.5, clock=monotonic, fetch=None):
-        if not 0 <= ttl <= stale_for or timeout <= 0:
-            raise ValueError('Require 0 <= ttl <= stale_for and a positive timeout')
+    def __init__(self, base_url, *, ttl=2, stale_for=60, timeout=0.5, retry_interval=1,
+                 clock=monotonic, fetch=None):
+        if not 0 <= ttl <= stale_for or timeout <= 0 or retry_interval < 0:
+            raise ValueError('Invalid SDK cache or timeout settings')
         self.base_url = base_url.rstrip('/')
         self.ttl = ttl
         self.stale_for = stale_for
@@ -28,11 +29,18 @@ class Client:
         self.clock = clock
         self.fetch = fetch if fetch is not None else self._fetch
         self.cache = {}
+        self.retry_interval = retry_interval
+        self.retry_at = {}
         self.lock = Lock()
 
     def _fetch(self, environment):
         with urlopen(f'{self.base_url}/api/{environment}/flag', timeout=self.timeout) as response:
-            return json.loads(response.read(4096))
+            return json.loads(response.read(8192))
+
+    def fallback(self, cached, subject):
+        if cached is not None and self.clock() - cached[1] <= self.stale_for:
+            return Decision(cached[0].enabled(subject), 'stale-cache', cached[0].revision)
+        return Decision(False, 'default', None)
 
     def evaluate(self, environment: str, subject: str) -> Decision:
         if environment not in ENVIRONMENTS:
@@ -41,15 +49,20 @@ class Client:
             cached = self.cache.get(environment)
             if cached is not None and self.clock() - cached[1] < self.ttl:
                 return Decision(cached[0].enabled(subject), 'fresh-cache', cached[0].revision)
+            if self.clock() < self.retry_at.get(environment, 0):
+                return self.fallback(cached, subject)
             try:
                 data = self.fetch(environment)
-                flag = Flag(data['environment'], data['key'], data['rollout'], data['revision'])
+                testers = data.get('testers', [])
+                if not isinstance(testers, list) or not all(isinstance(item, str) for item in testers):
+                    raise ValueError('Invalid test cohort')
+                flag = Flag(data['environment'], data['key'], data['rollout'], data['revision'], tuple(testers))
                 if (flag.environment != environment or flag.key != KEY or type(flag.rollout) is not int
                         or not 0 <= flag.rollout <= 100 or type(flag.revision) is not int or flag.revision < 1):
                     raise ValueError('Invalid flag snapshot')
-            except (OSError, URLError, HTTPException, ValueError, KeyError, TypeError):
-                if cached is not None and self.clock() - cached[1] <= self.stale_for:
-                    return Decision(cached[0].enabled(subject), 'stale-cache', cached[0].revision)
-                return Decision(False, 'default', None)
+            except (OSError, URLError, HTTPException, ValueError, KeyError, TypeError, AttributeError):
+                self.retry_at[environment] = self.clock() + self.retry_interval
+                return self.fallback(cached, subject)
+            self.retry_at.pop(environment, None)
             self.cache[environment] = (flag, self.clock())
             return Decision(flag.enabled(subject), 'live', flag.revision)

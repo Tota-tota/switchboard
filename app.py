@@ -1,10 +1,13 @@
+import base64
 import os
+import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Annotated
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
 from flags import Environment, Repository, RevisionConflict, bucket
 
@@ -13,6 +16,8 @@ repository = Repository(Path(os.getenv('SWITCHBOARD_DB', 'switchboard.sqlite3'))
 
 @asynccontextmanager
 async def lifespan(app):
+    if os.getenv('SWITCHBOARD_REQUIRE_AUTH') == '1' and not os.getenv('SWITCHBOARD_OPERATOR_PASSWORD'):
+        raise RuntimeError('Operator password is required')
     repository.initialize()
     yield
 
@@ -26,7 +31,15 @@ def dashboard():
 
 
 @app.middleware('http')
-async def same_origin_mutations(request: Request, call_next):
+async def protect_operator(request: Request, call_next):
+    password = os.getenv('SWITCHBOARD_OPERATOR_PASSWORD')
+    protected = (request.url.path == '/' or request.url.path.endswith('/history')
+                 or request.method in {'PUT', 'POST'})
+    if protected and password:
+        expected = b'Basic ' + base64.b64encode(f'operator:{password}'.encode())
+        if not secrets.compare_digest(request.headers.get('authorization', '').encode(), expected):
+            return JSONResponse({'detail': 'Operator authentication required'}, status_code=401,
+                                headers={'WWW-Authenticate': 'Basic realm="Switchboard"'})
     if request.method in {'PUT', 'POST'}:
         origin = request.headers.get('origin')
         if origin and origin != str(request.base_url).rstrip('/'):
@@ -39,6 +52,7 @@ async def same_origin_mutations(request: Request, call_next):
 class Publish(BaseModel):
     rollout: int = Field(ge=0, le=100, strict=True)
     expected_revision: int = Field(ge=1, strict=True)
+    testers: list[Annotated[str, StringConstraints(strip_whitespace=True, pattern=r'^[A-Za-z0-9_.-]{1,64}$')]] = Field(default_factory=list, max_length=20)
 
 
 class Rollback(BaseModel):
@@ -66,7 +80,8 @@ def evaluate(environment: Environment, subject: str = Query(min_length=1, max_le
 @app.put('/api/{environment}/flag')
 def publish(environment: Environment, change: Publish):
     try:
-        return repository.change(environment, change.rollout, change.expected_revision, 'local-operator')
+        return repository.change(environment, change.rollout, change.expected_revision, 'local-operator',
+                                 testers=change.testers)
     except RevisionConflict as error:
         raise HTTPException(409, 'Flag changed. Refresh and try again.') from error
 
