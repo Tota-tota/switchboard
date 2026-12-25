@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Papertrail Books</title>
+<style>
+  body{margin:0;background:#f4f4fb;color:#17233b;font:1rem/1.55 'Segoe UI',sans-serif}
+  main{max-width:43rem;padding:clamp(1rem,5vw,3rem);margin:auto}h1{font:700 clamp(2rem,8vw,4rem) Georgia,serif;margin:.6rem 0}
+  form{display:flex;align-items:end;flex-wrap:wrap;gap:.55rem;margin:1.2rem 0}label{display:grid;font-weight:600;flex:1;min-width:12rem}input,button{font:inherit;padding:.65rem;border:1px solid #d7dbea;border-radius:.3rem}button{background:#1759bb;color:white;cursor:pointer}li{background:white;padding:.7rem;margin:.5rem 0;border:1px solid #d7dbea}ul{list-style:none;padding:0}:focus-visible{outline:3px solid #1759bb;outline-offset:3px}
+</style>
+<main>
+  <h1>Papertrail Books</h1><p id="context"></p>
+  <form><label>Find a book <input id="q" value="space" maxlength="80"></label><button>Search</button></form>
+  <p id="mode" role="status"></p><ul id="books"></ul>
+</main>
+<script>
+  const input = new URLSearchParams(location.search);
+  const environment = input.get('environment') || 'production';
+  const subject = input.get('subject') || 'customer-42';
+  document.getElementById('context').textContent = `${environment} · ${subject}`;
+  async function search() {
+    const mode = document.getElementById('mode');
+    const list = document.getElementById('books');
+    try {
+      const query = new URLSearchParams({environment,subject,q:document.getElementById('q').value});
+      const response = await fetch(`/api/search?${query}`);
+      if (!response.ok) throw new Error(`Search unavailable (HTTP ${response.status})`);
+      const result = await response.json();
+      mode.textContent = `${result.variant} · ${result.source} · ${result.revision === null ? 'default' : `r${result.revision}`}`;
+      list.replaceChildren(...(result.books.length ? result.books : ['No books found.']).map(title => {
+        const item = document.createElement('li'); item.textContent = title; return item;
+      }));
+    } catch (error) { mode.textContent = error.message; list.replaceChildren(); }
+  }
+  document.querySelector('form').onsubmit = event => {event.preventDefault(); search();};
+  search();
+</script>
+</html>

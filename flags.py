@@ -5,8 +5,10 @@ import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 ENVIRONMENTS = ('staging', 'production')
+Environment = Literal['staging', 'production']
 KEY = 'search-v2'
 
 

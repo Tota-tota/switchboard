@@ -1,15 +1,13 @@
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
-from flags import Repository, RevisionConflict, bucket
+from flags import Environment, Repository, RevisionConflict, bucket
 
-Environment = Literal['staging', 'production']
 repository = Repository(Path(os.getenv('SWITCHBOARD_DB', 'switchboard.sqlite3')))
 
 
@@ -20,6 +18,11 @@ async def lifespan(app):
 
 
 app = FastAPI(title='Switchboard', lifespan=lifespan)
+
+
+@app.get('/', include_in_schema=False)
+def dashboard():
+    return FileResponse(Path(__file__).with_name('index.html'))
 
 
 @app.middleware('http')

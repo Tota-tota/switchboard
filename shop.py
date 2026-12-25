@@ -5,7 +5,7 @@ from pathlib import Path
 from fastapi import FastAPI, Query
 from fastapi.responses import FileResponse
 
-from app import Environment
+from flags import Environment
 from sdk import Client
 
 app = FastAPI(title='Papertrail Books')

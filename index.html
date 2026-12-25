@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Switchboard — Release control</title>
+<style>
+  :root{--ink:#17233b;--sheet:#f4f4fb;--panel:#fff;--line:#d7dbea;--signal:#1759bb;--live:#15705b}
+  *{box-sizing:border-box}body{margin:0;background:var(--sheet);color:var(--ink);font:1rem/1.5 'Segoe UI',sans-serif}
+  header{background:var(--ink);color:var(--panel)}.inner,main{max-width:73rem;margin:auto;padding:1.25rem clamp(1rem,4vw,3rem)}
+  header .inner,.tools,.bar{display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap}
+  h1,h2,h3,p{margin:0}h1,h2,h3{font-family:Georgia,serif}h1{font-size:2.7rem;letter-spacing:-.06em}h2{font-size:1.6rem}h3{font-size:1.2rem}
+  header a{color:white}a{color:var(--signal)}.tools{margin:.5rem 0 1rem}.workspace{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:1rem}
+  section{background:var(--panel);border:1px solid var(--line);padding:1.2rem;border-radius:.6rem;min-width:0}
+  code,.data{font-family:Consolas,monospace}label{font-weight:600}input,select,button{font:inherit;color:inherit}button,select,input:not([type=range]){padding:.48rem .65rem;border-radius:.3rem;border:1px solid var(--line);background:white}
+  button{cursor:pointer}button:disabled{opacity:.55;cursor:wait}.primary{background:var(--signal);color:white;border-color:var(--signal)}:focus-visible{outline:3px solid var(--signal);outline-offset:3px}
+  #cells{display:grid;grid-template-columns:repeat(25,1fr);gap:3px;margin:1.1rem 0}.cell{aspect-ratio:1.5;background:var(--sheet);border-radius:2px}.cell.on{background:var(--signal)}.cell.chosen{outline:2px solid var(--ink);outline-offset:1px}
+  #percent{font-size:2.5rem;font-weight:700}input[type=range]{accent-color:var(--signal);width:100%}#status{min-height:1.7rem;margin:.7rem 0;color:var(--live)}
+  #probe{display:flex;gap:.5rem;align-items:end;flex-wrap:wrap;margin:.8rem 0}#probe label{display:grid;flex:1;min-width:10rem}#result{min-height:2rem}
+  #history{padding:0;list-style:none;margin:.5rem 0}#history li{border-top:1px solid var(--line);padding:.55rem 0;overflow-wrap:anywhere}.history{margin-top:1rem}
+  @media(max-width:690px){.workspace{grid-template-columns:1fr}#cells{grid-template-columns:repeat(20,1fr)}}
+</style>
+<header><div class="inner"><h1>Switchboard</h1><a href="/docs">API reference</a></div></header>
+<main>
+  <div class="tools"><h2>Release control</h2><label>Environment <select id="environment"><option>production</option><option>staging</option></select></label></div>
+  <div class="workspace">
+    <section aria-labelledby="release-title">
+      <div class="bar"><h3 id="release-title">Search v2</h3><span class="data" id="revision"></span></div>
+      <div class="bar"><div id="percent">0%</div><span id="published"></span></div>
+      <div id="cells" aria-hidden="true"></div>
+      <label for="rollout">Rollout percentage</label><input id="rollout" type="range" min="0" max="100" step="1" value="0">
+      <div class="bar"><button class="primary" id="publish">Publish rollout</button><button id="rollback">Restore previous revision</button></div>
+      <p id="status" role="status"></p>
+    </section>
+    <section aria-labelledby="probe-title">
+      <h3 id="probe-title">Check a customer</h3>
+      <form id="probe"><label>Customer ID <input id="subject" value="customer-42" required maxlength="128"></label><button>Check assignment</button></form>
+      <p id="result" role="status"></p>
+      <a id="store" href="http://127.0.0.1:8101/" target="_blank" rel="noopener">Open demo bookstore ↗</a>
+    </section>
+  </div>
+  <section class="history" aria-labelledby="history-title"><h3 id="history-title">Revision history</h3><ol id="history"></ol></section>
+</main>
+<script>
+  const el = id => document.getElementById(id);
+  let history = [], assignment = null, busy = false;
+  function endpoint(action) { return `/api/${el('environment').value}/${action}`; }
+  async function api(url, method='GET', body) {
+    const options = {method};
+    if (body !== undefined) { options.headers = {'Content-Type':'application/json'}; options.body = JSON.stringify(body); }
+    const response = await fetch(url, options);
+    const result = await response.json();
+    if (!response.ok) throw new Error(typeof result.detail === 'string' ? result.detail : `HTTP ${response.status}`);
+    return result;
+  }
+  function render() {
+    const value = Number(el('rollout').value);
+    el('percent').textContent = `${value}%`;
+    el('cells').replaceChildren(...Array.from({length:100}, (_, index) => {
+      const cell = document.createElement('span');
+      cell.className = 'cell' + (index < value ? ' on' : '') + (assignment?.bucket !== undefined && index === Math.floor(assignment.bucket / 100) ? ' chosen' : '');
+      return cell;
+    }));
+    el('publish').disabled = busy || !history.length || value === history[0].rollout;
+    el('rollback').disabled = busy || history.length < 2;
+    el('environment').disabled = busy;
+  }
+  async function refresh() {
+    history = await api(endpoint('history'));
+    el('rollout').value = history[0].rollout;
+    el('revision').textContent = `r${history[0].revision}`;
+    el('published').textContent = `${history[0].rollout}% published`;
+    el('history').replaceChildren(...history.map(row => {
+      const item = document.createElement('li');
+      item.textContent = `r${row.revision} · ${row.rollout}% · ${row.reason} · ${row.actor} · ${new Date(row.created).toLocaleString()}`;
+      return item;
+    }));
+    render();
+  }
+  async function check() {
+    assignment = await api(`${endpoint('evaluate')}?subject=${encodeURIComponent(el('subject').value)}`);
+    el('result').textContent = `${assignment.enabled ? 'Search v2' : 'Classic search'} · bucket ${assignment.bucket} · r${assignment.revision}`;
+    const shop = new URL(location.href);
+    shop.port = '8101'; shop.pathname = '/';
+    shop.search = new URLSearchParams({environment:el('environment').value,subject:el('subject').value});
+    el('store').href = shop.href;
+    render();
+  }
+  async function run(action) {
+    if (busy) return;
+    busy = true; render();
+    try { el('status').textContent = await action() || ''; }
+    catch(error) { el('status').textContent = error.message; }
+    finally { busy = false; render(); }
+  }
+  el('rollout').oninput = render;
+  el('environment').onchange = () => run(async () => { assignment = null; el('result').textContent = ''; await refresh(); await check(); });
+  el('probe').onsubmit = event => { event.preventDefault(); run(check); };
+  el('publish').onclick = () => run(async () => {
+    await api(endpoint('flag'), 'PUT', {rollout:Number(el('rollout').value),expected_revision:history[0].revision});
+    await refresh(); await check(); return 'Rollout published.';
+  });
+  el('rollback').onclick = () => run(async () => {
+    await api(endpoint('rollback'), 'POST', {revision:history[1].revision,expected_revision:history[0].revision});
+    await refresh(); await check(); return 'Previous rollout restored.';
+  });
+  run(async () => { await refresh(); await check(); });
+</script>
+</html>
