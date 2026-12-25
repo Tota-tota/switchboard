@@ -19,7 +19,7 @@ bearer = HTTPBearer(auto_error=False)
 
 
 def demo_enabled():
-    return os.getenv('SWITCHBOARD_REQUIRE_AUTH') != '1' and os.getenv('SWITCHBOARD_LOCAL_DEMO', '1') == '1'
+    return os.getenv('SWITCHBOARD_REQUIRE_AUTH') != '1' and os.getenv('SWITCHBOARD_LOCAL_DEMO') == '1'
 
 
 @asynccontextmanager

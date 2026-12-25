@@ -39,26 +39,52 @@ def slider(page, value):
     expect(page.locator('#published')).to_have_text(f'{value}% published')
 
 
+def http(path, method='GET', payload=None, *, auth=None, expected=200):
+    data = json.dumps(payload).encode() if payload is not None else None
+    headers = {'Content-Type': 'application/json'}
+    if auth is not None:
+        headers['Authorization'] = auth
+    request = Request('http://127.0.0.1:8100' + path, data=data, headers=headers, method=method)
+    try:
+        with urlopen(request, timeout=3) as response:
+            assert response.status == expected, (path, response.status, expected)
+            return json.load(response), response.headers
+    except HTTPError as error:
+        with error:
+            assert error.code == expected, (path, error.code, expected)
+            return json.load(error), error.headers
+
+
 def verify_operator_mode(env):
     password = 'ci-only-demo-password'
     server = start('app', 8100, {**env, 'SWITCHBOARD_OPERATOR_PASSWORD': password, 'SWITCHBOARD_REQUIRE_AUTH': '1'})
-    flag_url = 'http://127.0.0.1:8100/api/production/flag'
     try:
         wait_for(8100)
-        with urlopen(flag_url, timeout=3) as response:
-            snapshot = json.load(response)
-        data = json.dumps({'rollout': 0, 'expected_revision': snapshot['revision']}).encode()
-        headers = {'Content-Type': 'application/json'}
-        try:
-            with urlopen(Request(flag_url, data=data, headers=headers, method='PUT'), timeout=3):
-                raise AssertionError('Unauthenticated publish succeeded')
-        except HTTPError as error:
-            with error:
-                assert error.code == 401
         token = base64.b64encode(f'operator:{password}'.encode()).decode()
-        headers['Authorization'] = f'Basic {token}'
-        with urlopen(Request(flag_url, data=data, headers=headers, method='PUT'), timeout=3) as response:
-            assert json.load(response)['rollout'] == 0
+        operator = f'Basic {token}'
+        prefix = '/api/projects'
+        a = '/projects/catalog/environments/production/flags/search-v2'
+        b = '/projects/bookstore/environments/production/flags/search-v2'
+        http('/api' + a, 'PUT', {'rollout': 85, 'expected_revision': 1}, expected=401)
+        http('/api' + a, 'PUT', {'rollout': 85, 'expected_revision': 1}, auth=operator)
+        key, headers = http(prefix + '/catalog/sdk-keys', 'POST', {'label': 'Catalog backend'}, auth=operator, expected=201)
+        assert headers['Cache-Control'] == 'no-store'
+        credential = 'Bearer ' + key['token']
+        listed, _ = http(prefix + '/catalog/sdk-keys', auth=operator)
+        assert [row['id'] for row in listed] == [key['id']]
+        assert all('token' not in row and 'digest' not in row for row in listed)
+        snapshot, _ = http('/sdk' + a, auth=credential)
+        assert snapshot['rollout'] == 85 and snapshot['project'] == 'catalog'
+        http('/sdk' + b, auth=credential, expected=401)
+        http('/sdk' + b, auth='Bearer switchboard-local-demo-bookstore', expected=401)
+        http('/sdk' + a, auth=operator, expected=401)
+        http('/api' + a, auth=credential, expected=401)
+        http(prefix + f'/bookstore/sdk-keys/{key["id"]}/revoke', 'POST', {}, auth=operator, expected=404)
+        http('/sdk' + a, auth=credential)
+        second, _ = http(prefix + '/catalog/sdk-keys', 'POST', {'label': 'New key'}, auth=operator, expected=201)
+        http(prefix + f'/catalog/sdk-keys/{key["id"]}/revoke', 'POST', {}, auth=operator)
+        http('/sdk' + a, auth=credential, expected=401)
+        http('/sdk' + a, auth='Bearer ' + second['token'])
     finally:
         stop(server)
 
@@ -67,16 +93,26 @@ def main():
     artifacts = Path('demo-artifacts')
     artifacts.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory() as directory, sync_playwright() as playwright:
-        env = {**os.environ, 'SWITCHBOARD_DB': str(Path(directory) / 'demo.sqlite3')}
+        env = {**os.environ, 'SWITCHBOARD_DB': str(Path(directory) / 'demo.sqlite3'), 'SWITCHBOARD_LOCAL_DEMO': '1',
+               'SWITCHBOARD_REQUIRE_AUTH': '0', 'SWITCHBOARD_OPERATOR_PASSWORD': ''}
         api = start('app', 8100, env)
         shop = start('shop', 8101, env)
         try:
             wait_for(8100)
             wait_for(8101)
+            http('/api/projects', 'POST', {'name': 'catalog'}, expected=201)
+            http('/api/projects/catalog/flags', 'POST', {'name': 'search-v2'}, expected=201)
+            http('/api/projects/catalog/flags', 'POST', {'name': 'new-checkout'}, expected=201)
             browser = playwright.chromium.launch()
             context = browser.new_context(viewport={'width': 1200, 'height': 820}, record_video_dir=artifacts)
             panel = context.new_page()
             panel.goto('http://127.0.0.1:8100/')
+            expect(panel.locator('#result')).to_contain_text('Classic search')
+            panel.get_by_label('Project').select_option('catalog')
+            expect(panel.get_by_label('Flag')).to_be_enabled()
+            panel.get_by_label('Flag').select_option('new-checkout')
+            expect(panel.get_by_role('heading', name='new-checkout')).to_be_visible()
+            panel.get_by_label('Project').select_option('bookstore')
             expect(panel.locator('#result')).to_contain_text('Classic search')
             panel.get_by_label('Environment').select_option('staging')
             expect(panel.get_by_label('Environment')).to_be_enabled()

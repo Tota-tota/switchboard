@@ -1,9 +1,11 @@
+import sqlite3
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from urllib.error import HTTPError
 
-from flags import KEY, Flag, Repository, RevisionConflict, bucket
+from flags import KEY, Flag, InvalidSDKKey, Repository, RevisionConflict, bucket
 from sdk import Client
 
 
@@ -74,6 +76,61 @@ class FlagTests(unittest.TestCase):
             db.change('staging', 25, 2, 'test')
             restored = db.change('staging', None, 3, 'test', rollback_to=2)
             self.assertEqual((restored.rollout, restored.testers), (0, ('qa-01',)))
+
+    def test_project_key_isolation_and_no_plaintext_storage(self):
+        with tempfile.TemporaryDirectory() as directory:
+            db = Repository(Path(directory) / 'test.sqlite3')
+            db.initialize()
+            db.create_project('catalog')
+            db.create_flag('catalog', KEY)
+            db.create_flag('catalog', 'checkout')
+            db.change('production', 100, 1, 'test', project='catalog')
+            key = db.create_sdk_key('catalog', 'backend')
+            self.assertTrue(db.sdk_snapshot('catalog', 'production', KEY, key['token']).enabled('user'))
+            self.assertEqual(db.sdk_snapshot('catalog', 'production', 'checkout', key['token']).rollout, 0)
+            self.assertEqual(db.current('production').rollout, 0)
+            with self.assertRaises(InvalidSDKKey):
+                db.sdk_snapshot('bookstore', 'production', KEY, key['token'])
+            with self.assertRaises(LookupError):
+                db.revoke_sdk_key('bookstore', key['id'])
+            self.assertNotIn(key['token'].encode(), db.path.read_bytes())
+            db.revoke_sdk_key('catalog', key['id'])
+            with self.assertRaises(InvalidSDKKey):
+                db.sdk_snapshot('catalog', 'production', KEY, key['token'])
+
+    def test_legacy_migration_preserves_revisions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'test.sqlite3'
+            conn = sqlite3.connect(path)
+            with conn:
+                conn.execute('''CREATE TABLE revisions (environment TEXT, key TEXT, revision INTEGER,
+                    rollout INTEGER, actor TEXT, reason TEXT, created TEXT, testers TEXT)''')
+                conn.execute('INSERT INTO revisions VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                             ('production', KEY, 9, 40, 'operator', 'publish', '2026-12-25T00:00:00Z', '["qa-01"]'))
+            conn.close()
+            db = Repository(path)
+            db.initialize()
+            self.assertEqual(db.current('production').revision, 9)
+            self.assertEqual(db.current('production').testers, ('qa-01',))
+            db.change('production', 70, 9, 'test')
+            db.initialize()
+            self.assertEqual(db.current('production').revision, 10)
+
+    def test_sdk_revocation_discards_other_cached_flags(self):
+        now = 0
+        permitted = True
+        def fetch(environment, key):
+            if not permitted:
+                raise HTTPError('http://example.invalid', 401, 'Denied', {}, None)
+            return dict(project='bookstore', environment=environment, key=key, rollout=100, revision=1)
+        client = Client('http://unused', clock=lambda: now, fetch=fetch)
+        self.assertTrue(client.evaluate('production', 'user').enabled)
+        now = 1
+        self.assertTrue(client.evaluate('production', 'user', key='checkout').enabled)
+        now = 2.1
+        permitted = False
+        self.assertFalse(client.evaluate('production', 'user').enabled)
+        self.assertFalse(client.evaluate('production', 'user', key='checkout').enabled)
 
 
 if __name__ == '__main__':
