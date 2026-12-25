@@ -11,6 +11,7 @@ services:
       SWITCHBOARD_DB: /data/switchboard.sqlite3
       SWITCHBOARD_OPERATOR_PASSWORD: ${SWITCHBOARD_OPERATOR_PASSWORD:-}
       SWITCHBOARD_REQUIRE_AUTH: ${SWITCHBOARD_REQUIRE_AUTH:-0}
+      SWITCHBOARD_LOCAL_DEMO: ${SWITCHBOARD_LOCAL_DEMO:-1}
     volumes:
       - flags:/data
   shop:
@@ -19,5 +20,6 @@ services:
     ports: ['127.0.0.1:8101:8101']
     environment:
       SWITCHBOARD_URL: http://control:8100
+      SWITCHBOARD_SHOP_SDK_KEY: ${SWITCHBOARD_SHOP_SDK_KEY:-}
 volumes:
   flags:

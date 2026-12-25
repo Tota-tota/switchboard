@@ -39,12 +39,12 @@ class FlagTests(unittest.TestCase):
         now = 0
         online = True
         calls = 0
-        def fetch(environment):
+        def fetch(environment, key):
             nonlocal calls
             calls += 1
             if not online:
                 raise OSError('Unavailable')
-            return dict(environment=environment, key=KEY, rollout=100, revision=2)
+            return dict(project='bookstore', environment=environment, key=key, rollout=100, revision=2)
         client = Client('http://unused', ttl=2, stale_for=10, clock=lambda: now, fetch=fetch)
         self.assertEqual(client.evaluate('production', 'u').source, 'live')
         online = False

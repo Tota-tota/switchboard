@@ -5,11 +5,12 @@ from pathlib import Path
 from fastapi import FastAPI, Query
 from fastapi.responses import FileResponse
 
-from flags import Environment
+from flags import DEFAULT_PROJECT, DEMO_KEY, Environment
 from sdk import Client
 
 app = FastAPI(title='Papertrail Books')
-client = Client(os.getenv('SWITCHBOARD_URL', 'http://127.0.0.1:8100'))
+client = Client(os.getenv('SWITCHBOARD_URL', 'http://127.0.0.1:8100'), project=DEFAULT_PROJECT,
+                sdk_key=os.getenv('SWITCHBOARD_SHOP_SDK_KEY') or DEMO_KEY)
 
 BOOKS = (
     ('The City Atlas', 'travel geography maps'),

@@ -22,7 +22,7 @@
 </style>
 <header><div class="inner"><h1>Switchboard</h1><a href="/docs">API reference</a></div></header>
 <main>
-  <div class="tools"><h2>Release control</h2><label>Environment <select id="environment"><option>production</option><option>staging</option></select></label></div>
+  <div class="tools"><h2>Release control</h2><label>Project <select id="project"></select></label><label>Flag <select id="flag"></select></label><label>Environment <select id="environment"><option>production</option><option>staging</option></select></label></div>
   <div class="workspace">
     <section aria-labelledby="release-title">
       <div class="bar"><h3 id="release-title">Search v2</h3><span class="data" id="revision"></span></div>
@@ -46,7 +46,11 @@
   const el = id => document.getElementById(id);
   let history = [], assignment = null, busy = false;
   function testers() { return [...new Set(el('testers').value.split(',').map(value => value.trim()).filter(Boolean))].sort(); }
-  function endpoint(action) { return `/api/${el('environment').value}/${action}`; }
+  function projectEndpoint() { return `/api/projects/${el('project').value}`; }
+  function endpoint(action = '') {
+    const flag = `${projectEndpoint()}/environments/${el('environment').value}/flags/${el('flag').value}`;
+    return action ? `${flag}/${action}` : flag;
+  }
   async function api(url, method='GET', body) {
     const options = {method};
     if (body !== undefined) { options.headers = {'Content-Type':'application/json'}; options.body = JSON.stringify(body); }
@@ -70,8 +74,24 @@
     el('publish').disabled = busy || !history.length || (value === history[0].rollout && JSON.stringify(testers()) === JSON.stringify(history[0].testers));
     el('rollback').disabled = busy || history.length < 2;
     el('environment').disabled = busy;
+    el('project').disabled = busy;
+    el('flag').disabled = busy || !el('flag').options.length;
+    el('rollout').disabled = !el('flag').value;
+    el('testers').disabled = !el('flag').value;
+    el('probe').querySelector('button').disabled = busy || !el('flag').value;
   }
   async function refresh() {
+    el('release-title').textContent = el('flag').value === 'search-v2' ? 'Search v2' : el('flag').value || 'No flags yet';
+    if (!el('flag').value) {
+      history = [];
+      el('rollout').value = 0;
+      el('testers').value = '';
+      el('revision').textContent = '';
+      el('published').textContent = 'Create a flag using the operator API.';
+      el('history').replaceChildren();
+      render();
+      return;
+    }
     history = await api(endpoint('history'));
     el('rollout').value = history[0].rollout;
     el('testers').value = history[0].testers.join(', ');
@@ -85,8 +105,11 @@
     render();
   }
   async function check() {
+    if (!el('flag').value) return;
     assignment = await api(`${endpoint('evaluate')}?subject=${encodeURIComponent(el('subject').value)}`);
-    el('result').textContent = `${assignment.enabled ? 'Search v2' : 'Classic search'} · bucket ${assignment.bucket} · r${assignment.revision}`;
+    const label = el('flag').value === 'search-v2' && el('project').value === 'bookstore'
+      ? (assignment.enabled ? 'Search v2' : 'Classic search') : (assignment.enabled ? 'Enabled' : 'Disabled');
+    el('result').textContent = `${label} · bucket ${assignment.bucket} · r${assignment.revision}`;
     const shop = new URL(location.href);
     shop.port = '8101'; shop.pathname = '/';
     shop.search = new URLSearchParams({environment:el('environment').value,subject:el('subject').value});
@@ -108,16 +131,31 @@
   }
   el('rollout').oninput = render;
   el('testers').oninput = render;
-  el('environment').onchange = () => run(async () => { assignment = null; el('result').textContent = ''; await refresh(); await check(); });
+  function options(id, values, preferred) {
+    el(id).replaceChildren(...values.map(value => new Option(value, value)));
+    if (values.includes(preferred)) el(id).value = preferred;
+  }
+  async function selectScope() {
+    assignment = null; el('result').textContent = '';
+    el('store').hidden = el('project').value !== 'bookstore' || el('flag').value !== 'search-v2';
+    await refresh(); await check();
+  }
+  async function selectProject() {
+    options('flag', await api(`${projectEndpoint()}/flags`), 'search-v2');
+    await selectScope();
+  }
+  el('environment').onchange = () => run(selectScope);
+  el('flag').onchange = () => run(selectScope);
+  el('project').onchange = () => run(selectProject);
   el('probe').onsubmit = event => { event.preventDefault(); run(check); };
   el('publish').onclick = () => run(async () => {
-    await api(endpoint('flag'), 'PUT', {rollout:Number(el('rollout').value),expected_revision:history[0].revision,testers:testers()});
+    await api(endpoint(), 'PUT', {rollout:Number(el('rollout').value),expected_revision:history[0].revision,testers:testers()});
     await refresh(); await check(); return 'Rollout published.';
   });
   el('rollback').onclick = () => run(async () => {
     await api(endpoint('rollback'), 'POST', {revision:history[1].revision,expected_revision:history[0].revision});
     await refresh(); await check(); return 'Previous rollout restored.';
   });
-  run(async () => { await refresh(); await check(); });
+  run(async () => { options('project', await api('/api/projects'), 'bookstore'); await selectProject(); });
 </script>
 </html>
