@@ -1,0 +1,79 @@
+import os
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Literal
+
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
+
+from flags import Repository, RevisionConflict, bucket
+
+Environment = Literal['staging', 'production']
+repository = Repository(Path(os.getenv('SWITCHBOARD_DB', 'switchboard.sqlite3')))
+
+
+@asynccontextmanager
+async def lifespan(app):
+    repository.initialize()
+    yield
+
+
+app = FastAPI(title='Switchboard', lifespan=lifespan)
+
+
+@app.middleware('http')
+async def same_origin_mutations(request: Request, call_next):
+    if request.method in {'PUT', 'POST'}:
+        origin = request.headers.get('origin')
+        if origin and origin != str(request.base_url).rstrip('/'):
+            return JSONResponse({'detail': 'Origin not allowed'}, status_code=403)
+        if request.headers.get('content-type', '').split(';')[0].strip().lower() != 'application/json':
+            return JSONResponse({'detail': 'Use application/json'}, status_code=415)
+    return await call_next(request)
+
+
+class Publish(BaseModel):
+    rollout: int = Field(ge=0, le=100, strict=True)
+    expected_revision: int = Field(ge=1, strict=True)
+
+
+class Rollback(BaseModel):
+    revision: int = Field(ge=1, strict=True)
+    expected_revision: int = Field(ge=1, strict=True)
+
+
+@app.get('/api/{environment}/flag')
+def flag(environment: Environment):
+    return repository.current(environment)
+
+
+@app.get('/api/{environment}/history')
+def history(environment: Environment):
+    return repository.history(environment)
+
+
+@app.get('/api/{environment}/evaluate')
+def evaluate(environment: Environment, subject: str = Query(min_length=1, max_length=128)):
+    current = repository.current(environment)
+    return {'enabled': current.enabled(subject), 'bucket': bucket(environment, current.key, subject),
+            'revision': current.revision}
+
+
+@app.put('/api/{environment}/flag')
+def publish(environment: Environment, change: Publish):
+    try:
+        return repository.change(environment, change.rollout, change.expected_revision, 'local-operator')
+    except RevisionConflict as error:
+        raise HTTPException(409, 'Flag changed. Refresh and try again.') from error
+
+
+@app.post('/api/{environment}/rollback')
+def rollback(environment: Environment, change: Rollback):
+    try:
+        return repository.change(environment, None, change.expected_revision, 'local-operator',
+                                 rollback_to=change.revision)
+    except RevisionConflict as error:
+        raise HTTPException(409, 'Flag changed. Refresh and try again.') from error
+    except LookupError as error:
+        raise HTTPException(404, str(error)) from error
